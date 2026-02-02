@@ -47,11 +47,32 @@ hytale-mod-publisher publish ./my-mod \
 hytale-mod-publisher validate ./my-mod
 ```
 
+### Upload to HytaleGarage
+
+Upload your mod directly to [HytaleGarage.com](https://hytalegarage.com) for automatic mod page generation:
+
+```bash
+hytale-mod-publisher upload ./my-mod --auth-token $HYTALEGARAGE_TOKEN
+```
+
+Or set the token as an environment variable:
+
+```bash
+export HYTALEGARAGE_TOKEN="your-auth-token"
+hytale-mod-publisher upload ./my-mod
+```
+
+**Getting an auth token:**
+1. Sign in to [HytaleGarage.com](https://hytalegarage.com)
+2. Go to your profile settings
+3. Generate an API token
+
 ## Environment Variables
 
 | Variable | Description |
 |----------|-------------|
-| `MINIO_ENDPOINT` | MinIO server endpoint |
+| `HYTALEGARAGE_TOKEN` | Auth token for HytaleGarage.com uploads |
+| `MINIO_ENDPOINT` | MinIO server endpoint (for direct S3 publish) |
 | `MINIO_ACCESS_KEY` | MinIO access key |
 | `MINIO_SECRET_KEY` | MinIO secret key |
 | `MINIO_PUBLIC_URL` | Public URL base for uploaded assets |

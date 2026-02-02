@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"github.com/zacx-z/hytale-mod-publisher/pkg/api"
 	"github.com/zacx-z/hytale-mod-publisher/pkg/generator"
 	"github.com/zacx-z/hytale-mod-publisher/pkg/parser"
 	"github.com/zacx-z/hytale-mod-publisher/pkg/resolver"
@@ -17,14 +18,18 @@ import (
 
 var (
 	// Flags
-	outputPath    string
-	minioEndpoint string
-	minioBucket   string
-	minioAccess   string
-	minioSecret   string
+	outputPath     string
+	minioEndpoint  string
+	minioBucket    string
+	minioAccess    string
+	minioSecret    string
 	minioPublicURL string
-	dryRun        bool
-	verbose       bool
+	dryRun         bool
+	verbose        bool
+
+	// Upload command flags
+	authToken string
+	apiURL    string
 )
 
 // rootCmd is the base command.
@@ -60,6 +65,18 @@ var validateCmd = &cobra.Command{
 	RunE:  runValidate,
 }
 
+// uploadCmd uploads a mod to HytaleGarage.
+var uploadCmd = &cobra.Command{
+	Use:   "upload [mod-directory]",
+	Short: "Upload a mod to HytaleGarage",
+	Long: `Parse a mod and upload its manifest and assets to HytaleGarage.
+
+Requires authentication via --auth-token or HYTALEGARAGE_TOKEN environment variable.
+Get your auth token from https://hytalegarage.com/profile after signing in.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runUpload,
+}
+
 func init() {
 	// Global flags
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Verbose output")
@@ -77,9 +94,14 @@ func init() {
 	publishCmd.Flags().StringVar(&minioPublicURL, "minio-public-url", "", "MinIO public URL (or MINIO_PUBLIC_URL env)")
 	publishCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Simulate upload without actually uploading")
 
+	// Upload command flags
+	uploadCmd.Flags().StringVar(&authToken, "auth-token", "", "HytaleGarage auth token (or HYTALEGARAGE_TOKEN env)")
+	uploadCmd.Flags().StringVar(&apiURL, "api-url", "https://hytalegarage.com", "HytaleGarage API URL")
+
 	rootCmd.AddCommand(parseCmd)
 	rootCmd.AddCommand(publishCmd)
 	rootCmd.AddCommand(validateCmd)
+	rootCmd.AddCommand(uploadCmd)
 }
 
 // Execute runs the CLI.
@@ -245,6 +267,86 @@ func runPublish(cmd *cobra.Command, args []string) error {
 	manifest = gen.Generate(manifest, resolved, uploadedURLs)
 
 	return outputManifest(manifest)
+}
+
+func runUpload(cmd *cobra.Command, args []string) error {
+	modPath := args[0]
+
+	// Get auth token from flag or env
+	token := getEnvOrFlag(authToken, "HYTALEGARAGE_TOKEN")
+	if token == "" {
+		return fmt.Errorf("auth token required (--auth-token or HYTALEGARAGE_TOKEN env)")
+	}
+
+	if verbose {
+		fmt.Fprintf(os.Stderr, "Parsing mod at: %s\n", modPath)
+	}
+
+	// Parse the mod
+	modParser, err := parser.NewModParser(modPath)
+	if err != nil {
+		return fmt.Errorf("initializing parser: %w", err)
+	}
+
+	manifest, err := modParser.Parse()
+	if err != nil {
+		return fmt.Errorf("parsing mod: %w", err)
+	}
+
+	if verbose {
+		fmt.Fprintf(os.Stderr, "Found %d items, %d weapons, %d projectiles, %d effects, %d recipes\n",
+			len(manifest.Items), len(manifest.Weapons), len(manifest.Projectiles),
+			len(manifest.Effects), len(manifest.Recipes))
+	}
+
+	// Resolve assets
+	assetResolver := resolver.NewAssetResolver(modParser.ResourcesRoot())
+	if err := assetResolver.DiscoverAssets(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: error discovering assets: %v\n", err)
+	}
+
+	resolved, err := assetResolver.ResolveAllAssets(manifest)
+	if err != nil {
+		return fmt.Errorf("resolving assets: %w", err)
+	}
+
+	if resolved.HasErrors() && verbose {
+		fmt.Fprintf(os.Stderr, "%s", resolved.ErrorSummary())
+	}
+
+	assetPaths := resolved.AllAssets()
+	if verbose {
+		fmt.Fprintf(os.Stderr, "Found %d assets to upload\n", len(assetPaths))
+	}
+
+	// Create API client
+	client := api.NewClient(apiURL, token)
+
+	// Validate token first
+	if verbose {
+		fmt.Fprintf(os.Stderr, "Validating auth token...\n")
+	}
+	if err := client.ValidateToken(); err != nil {
+		return fmt.Errorf("authentication failed: %w", err)
+	}
+
+	// Upload mod
+	if verbose {
+		fmt.Fprintf(os.Stderr, "Uploading mod '%s' to %s...\n", manifest.Slug, apiURL)
+	}
+
+	resp, err := client.UploadMod(manifest, assetPaths)
+	if err != nil {
+		return fmt.Errorf("upload failed: %w", err)
+	}
+
+	fmt.Printf("Successfully uploaded mod!\n")
+	fmt.Printf("  Status: %s\n", resp.Status)
+	fmt.Printf("  Slug: %s\n", resp.Slug)
+	fmt.Printf("  URL: %s%s\n", apiURL, resp.URL)
+	fmt.Printf("  Assets uploaded: %d\n", resp.AssetsUploaded)
+
+	return nil
 }
 
 func runValidate(cmd *cobra.Command, args []string) error {
